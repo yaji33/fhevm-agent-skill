@@ -83,17 +83,27 @@ A specific address decrypts a ciphertext they have been granted access to. The c
 1. Contract calls FHE.allow(handle, userAddress)
    → ACL records: userAddress has permission for handle
 
-2. User calls instance.userDecryptEuint({ handle, contractAddress, signer })
-   → Relayer SDK sends EIP-712 signed request to the Gateway
-   → Gateway verifies the ACL: does userAddress have permission for handle?
+2. User runs the Relayer SDK userDecrypt flow (Sepolia / production):
+      keypair = instance.generateKeypair()
+      eip712  = instance.createEIP712(keypair.publicKey, [contractAddress], start, duration)
+      sig     = signer.signTypedData(eip712.domain, eip712.types, eip712.message)
+      result  = instance.userDecrypt([{handle, contractAddress}], keypair.privateKey,
+                                     keypair.publicKey, sig.replace("0x", ""),
+                                     [contractAddress], signer.address, start, duration)
+   → Relayer verifies the EIP-712 signature and the on-chain ACL
+   → Gateway verifies: does userAddress have permission for handle?
    → If yes, forwards to KMS
    → KMS nodes run threshold decryption (no single node holds the full key)
-   → Plaintext returned only to userAddress's client
-   → Contract never sees the plaintext
+   → KMS re-encrypts the result under keypair.publicKey
+   → SDK decrypts locally with keypair.privateKey
+   → Plaintext returned only to this client; contract never sees it
 ```
 
 ```typescript
-// In tests or frontend:
+// In Hardhat tests (mock plugin — NOT the production SDK):
+import { fhevm } from "hardhat";
+import { FhevmType } from "@fhevm/hardhat-plugin";
+
 const decrypted = await fhevm.userDecryptEuint(
     FhevmType.euint64,
     handle,           // the bytes32 pointer from the contract
@@ -101,6 +111,12 @@ const decrypted = await fhevm.userDecryptEuint(
     signer            // must match the address in FHE.allow(handle, signer.address)
 );
 // decrypted is a BigInt — the plaintext value
+```
+
+> The Hardhat plugin (`fhevm.userDecryptEuint`) abstracts the keypair + EIP-712 step
+> for testing speed. The production Relayer SDK does NOT have this shorthand —
+> you must run the full 6-step flow above. See [`FRONTEND.md`](./FRONTEND.md) for the
+> production code and a `useUserDecrypt` React hook that caches the signature.
 ```
 
 ---

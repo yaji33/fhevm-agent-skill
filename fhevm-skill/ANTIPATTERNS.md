@@ -24,7 +24,7 @@ The first draft of `LendingMarketplace.sol` did not inherit `ZamaEthereumConfig`
 ### The Fix
 
 ```solidity
-// ✅ Every FHEVM contract. No exceptions.
+// Every FHEVM contract. No exceptions.
 import { ZamaEthereumConfig } from "@fhevm/solidity/config/ZamaConfig.sol";
 
 contract LendingMarketplace is ZamaEthereumConfig {
@@ -66,7 +66,7 @@ The Hardhat mock does not enforce ACL checks with the same strictness as Sepolia
 ### The Fix
 
 ```solidity
-// ✅ Always emit both, immediately after every state-mutating FHE operation
+// Always emit both, immediately after every state-mutating FHE operation
 _scores[borrower] = computedScore;
 FHE.allowThis(_scores[borrower]);       // contract can operate on this handle in future txs
 FHE.allow(_scores[borrower], borrower); // borrower can decrypt their own score
@@ -121,7 +121,7 @@ await collateralManager.updateRepaymentTracker(repaymentAddress); // ← v2 fix
 For FHE handle cross-contract authorization:
 
 ```solidity
-// ✅ In LendingMarketplace, before passing a handle to RepaymentTracker
+// In LendingMarketplace, before passing a handle to RepaymentTracker
 FHE.allow(scoreHandle, address(repaymentTracker));
 repaymentTracker.useScore(scoreHandle);
 
@@ -146,7 +146,7 @@ When a new contract is added to a multi-contract system, audit every function it
 The first implementation of score clamping used standard Solidity conditionals:
 
 ```solidity
-// ❌ Does not compile — ebool is not bool
+// Does not compile — ebool is not bool
 ebool isAboveMin = FHE.ge(score, FHE.asEuint64(300));
 if (isAboveMin) {
     score = FHE.asEuint64(300); // clamp to minimum
@@ -166,7 +166,7 @@ Developers porting standard Solidity to FHEVM pattern-match on familiar syntax. 
 All conditional logic on encrypted values uses `FHE.select`:
 
 ```solidity
-// ✅ Encrypted conditional: if score < 300, use 300; else use score
+// Encrypted conditional: if score < 300, use 300; else use score
 euint64 minScore = FHE.asEuint64(300);
 euint64 maxScore = FHE.asEuint64(850);
 
@@ -195,7 +195,7 @@ score = FHE.select(aboveMax, maxScore, score);  // clamp to 850
 An early prototype of `createLoanRequest` accepted raw `euint64` handles directly as parameters:
 
 ```solidity
-// ❌ Vulnerable — accepts any handle without proof validation
+// Vulnerable — accepts any handle without proof validation
 function createLoanRequest(euint64 encryptedAmount, uint256 plainAmount) external {
     _requests[msg.sender].amount = encryptedAmount; // trusts the handle blindly
     FHE.allowThis(_requests[msg.sender].amount);
@@ -214,7 +214,7 @@ The `external` input type system for FHEVM (`externalEuint64`) looks unfamiliar.
 Every encrypted input from an external caller must use the `externalEuintXX` type and must be validated with `FHE.fromExternal` before use:
 
 ```solidity
-// ✅ Validated — the ZKPoK proves the caller knows the plaintext
+// Validated — the ZKPoK proves the caller knows the plaintext
 function createLoanRequest(
     externalEuint64 encryptedAmount,
     bytes calldata inputProof,
@@ -251,7 +251,7 @@ Never accept `euintXX` as an external function parameter. Always use `externalEu
 The Privance credit score computation adds bonuses and subtracts penalties. The first implementation did this naively:
 
 ```solidity
-// ❌ Dangerous — FHE.add wraps on overflow with no revert
+// Dangerous — FHE.add wraps on overflow with no revert
 euint64 score = FHE.asEuint64(500);
 score = FHE.add(score, repaymentBonus); // if bonus pushes past euint64 max, wraps to near-zero
 score = FHE.add(score, aaveBonus);
@@ -268,7 +268,7 @@ Standard Solidity `^0.8.0` has built-in overflow protection via `SafeMath`-equiv
 Guard every addition that could overflow using `FHE.select` with an explicit overflow check:
 
 ```solidity
-// ✅ Overflow-safe addition
+// Overflow-safe addition
 euint64 newScore = FHE.add(score, bonus);
 ebool isOverflow = FHE.lt(newScore, score); // if newScore < score, overflow occurred
 score = FHE.select(isOverflow, score, newScore); // on overflow, keep the pre-addition value
@@ -277,7 +277,7 @@ score = FHE.select(isOverflow, score, newScore); // on overflow, keep the pre-ad
 For bounded values like scores, apply clamping after arithmetic:
 
 ```solidity
-// ✅ Clamp to valid range after all additions
+// Clamp to valid range after all additions
 euint64 minScore = FHE.asEuint64(300);
 euint64 maxScore = FHE.asEuint64(850);
 score = FHE.select(FHE.lt(score, minScore), minScore, score);
@@ -287,7 +287,7 @@ score = FHE.select(FHE.gt(score, maxScore), maxScore, score);
 For underflow in subtraction, use `FHE.select` to cap the penalty to the amount of available gain before subtracting:
 
 ```solidity
-// ✅ Underflow-safe subtraction for penalty capping
+// Underflow-safe subtraction for penalty capping
 euint64 cappedPenalty = FHE.select(FHE.gt(penalty, score), score, penalty);
 score = FHE.sub(score, cappedPenalty);
 ```
@@ -308,7 +308,7 @@ FHE arithmetic never reverts on overflow or underflow. Treat every `FHE.add` and
 An early version of the interest rate calculation attempted to divide an encrypted principal by an encrypted duration:
 
 ```solidity
-// ❌ Panics at runtime — right-hand side must be plaintext
+// Panics at runtime — right-hand side must be plaintext
 euint64 periodicPayment = FHE.div(encryptedPrincipal, encryptedDuration);
 ```
 
@@ -324,14 +324,14 @@ Redesign any formula that requires an encrypted divisor. Options include:
 
 **Option 1 — Use a plaintext divisor where the value can be fixed:**
 ```solidity
-// ✅ Duration is a plaintext uint64 passed as a parameter
+// Duration is a plaintext uint64 passed as a parameter
 uint64 plainDuration = 12; // plaintext value
 euint64 periodicPayment = FHE.div(encryptedPrincipal, plainDuration);
 ```
 
 **Option 2 — Restructure the calculation to avoid division entirely:**
 ```solidity
-// ✅ Multiply instead of divide where the relationship allows
+// Multiply instead of divide where the relationship allows
 // Instead of payment = principal / duration,
 // store the total and validate each payment on receipt:
 // remaining = total - amountPaid
@@ -340,7 +340,7 @@ euint64 remaining = FHE.sub(encryptedTotal, amountPaid);
 
 **Option 3 — Keep division terms in plaintext if the value is not sensitive:**
 ```solidity
-// ✅ If duration is not sensitive data, don't encrypt it
+// If duration is not sensitive data, don't encrypt it
 uint256 public loanDuration; // plaintext — not a privacy leak
 euint64 periodicPayment = FHE.div(encryptedPrincipal, uint64(loanDuration));
 ```
@@ -361,7 +361,7 @@ euint64 periodicPayment = FHE.div(encryptedPrincipal, uint64(loanDuration));
 Tests for `computeCreditScore` originally asserted directly on the returned handle:
 
 ```typescript
-// ❌ Wrong — asserts that a handle was emitted, not that the score is correct
+// Wrong — asserts that a handle was emitted, not that the score is correct
 const handle = await marketplace.getScore(borrower.address);
 expect(handle).to.not.eq(ethers.ZeroHash); // only proves initialization
 expect(handle).to.eq(expectedHandle);      // meaningless — handles are not reproducible
@@ -378,7 +378,7 @@ Decryption in tests requires two extra steps: calling `fhevm.userDecryptEuint` a
 Every encrypted value tested must be decrypted before assertion. No exceptions.
 
 ```typescript
-// ✅ Correct — decrypt the handle, assert the plaintext value
+// Correct — decrypt the handle, assert the plaintext value
 const handle = await marketplace.getScore(borrower.address);
 const decryptedScore = await fhevm.userDecryptEuint(
     FhevmType.euint64,
@@ -394,7 +394,7 @@ expect(decryptedScore).to.eq(expectedScore); // concrete value assertion
 The only legitimate use of a raw handle assertion is checking initialization state:
 
 ```typescript
-// ✅ Acceptable — testing that a score has not yet been computed
+// Acceptable — testing that a score has not yet been computed
 const handle = await marketplace.getScore(borrower.address);
 expect(handle).to.eq(ethers.ZeroHash); // FHE.isInitialized returns false
 ```
@@ -405,7 +405,7 @@ If you are not decrypting before asserting, you are not testing the encrypted va
 
 ---
 
-## AP-09 — Using `euint256` When a Smaller Type Fits
+## AP-09 — Using `euint256` When a Smaller Type Fits (and Hitting HCU Depth)
 
 **Category:** Gas waste / HCU exhaustion  
 **Severity:** Medium — higher HCU cost per operation; can hit per-transaction HCU limits
@@ -414,19 +414,30 @@ If you are not decrypting before asserting, you are not testing the encrypted va
 
 Several fields in the first Privance implementation used `euint64` correctly, but early prototypes of the collateral manager used `euint256` everywhere because developers defaulted to "maximum precision, no chance of overflow." A single loan matching function that performed four FHE comparisons hit the per-transaction HCU limit on Sepolia and reverted.
 
+A second variant of this bug surfaced in a voting prototype that ran 12 sequential `FHE.select` calls on the same accumulator (each one depending on the previous result). The transaction stayed well under the global 20M HCU per-tx limit, but tripped the **5,000,000 HCU sequential-depth limit** — the longest dependency chain in the transaction. The error looked identical at the EVM level (a generic revert), which made it hard to diagnose.
+
 ### Why It Happens
 
 HCU (Homomorphic Complexity Units) is FHEVM's gas analog for FHE operations. Unlike EVM gas, HCU costs scale non-linearly with the bit-width of the encrypted type. A `euint256` comparison costs dramatically more HCU than a `euint64` comparison. Developers who do not understand HCU treat `euint256` the way they treat `uint256` in standard Solidity: as the safe default.
+
+There are **two HCU limits**, and either being exceeded reverts the tx:
+
+| Limit | Cap | What triggers it |
+|---|---|---|
+| Global per-tx | **20,000,000 HCU** | Total complexity of all parallelizable ops in a single tx |
+| Sequential depth per-tx | **5,000,000 HCU** | The longest chain of dependent ops where each consumes the previous result |
+
+Wide & shallow (many independent ops on different handles) is fine. Narrow & deep (one handle being repeatedly fed into ops that depend on the prior result) hits the depth limit fast. `FHE.select` over a long if-else chain and `FHE.add` running totals are the most common offenders.
 
 ### The Fix
 
 Match the encrypted type to the actual data range. This is not micro-optimization — it is correctness for contracts with complex FHE logic:
 
 ```solidity
-// ❌ Wasteful — euint256 for a value that fits in euint8
+// Wasteful — euint256 for a value that fits in euint8
 euint256 encryptedVoteChoice = FHE.fromExternal(input, proof); // 0 or 1
 
-// ✅ Correct — euint8 is sufficient and far cheaper in HCU
+// Correct — euint8 is sufficient and far cheaper in HCU
 euint8 encryptedVoteChoice = FHE.fromExternal(input, proof);
 ```
 
@@ -442,9 +453,17 @@ Type selection guide for Privance's domain:
 
 When a transaction performs many FHE operations, split across multiple transactions if HCU limits are hit. The HCU limit is a per-transaction ceiling, not a block ceiling.
 
+To avoid the **depth** limit specifically:
+- Replace `FHE.select` chains with a single `FHE.select` that takes a precomputed boolean mask, when expressible.
+- Use `FHE.min` / `FHE.max` instead of `FHE.select` over a comparison — same logical result, more readable, similar cost, and the compiler / coprocessor can sometimes parallelize.
+- Break long running totals into smaller batches and persist the partial total between transactions (e.g. process 32 votes per tx, finalize at the end).
+- Prefer scalar operands (constants) over ciphertext-to-ciphertext ops — scalar ops are cheaper AND have lower depth contribution.
+
 ### Rule
 
 Never use `euint256` by default. Profile the actual range of each value and use the smallest type that accommodates it. `euint64` is the correct default for most financial values in ETH-denominated systems. `euint8` for counters. `ebool` for flags. `euint256` is a last resort for values that genuinely require it.
+
+For HCU debugging: when a tx reverts at FHE-op time, check both limits with [`hardhat-fhevm`'s HCU profiler](https://docs.zama.org/protocol/solidity-guides/development-guide/hcu) before assuming it's the global cap. Depth limits are far more common in practice.
 
 ---
 
@@ -466,7 +485,7 @@ Never use `euint256` by default. Profile the actual range of each value and use 
 Always gate encrypted operations on initialization checks:
 
 ```solidity
-// ✅ Block loan requests before score is computed
+// Block loan requests before score is computed
 function createLoanRequest(...) external {
     require(
         FHE.isInitialized(_scores[msg.sender]),
@@ -479,7 +498,7 @@ function createLoanRequest(...) external {
 Add initialization guards at every entry point that depends on a previously computed encrypted value. Initialize compound state values explicitly in the constructor or in a dedicated initialization function:
 
 ```solidity
-// ✅ Explicit initialization to a meaningful default (not zero)
+// Explicit initialization to a meaningful default (not zero)
 constructor() {
     // In the voting example: start vote counts at 0 explicitly
     encryptedYesVotes = FHE.asEuint64(0);
@@ -676,7 +695,7 @@ Then run `npm install` again (in Git Bash on Windows).
 | AP-06 | Unchecked FHE overflow | Silent wrong computation | High |
 | AP-07 | Encrypted divisor in `FHE.div` | Runtime revert | Fatal |
 | AP-08 | Asserting on raw handles in tests | Bugs invisible in test suite | High |
-| AP-09 | `euint256` by default | HCU limit hit; transactions fail | Medium |
+| AP-09 | `euint256` by default + HCU depth | HCU limit (global 20M / depth 5M) hit; transactions fail | Medium |
 | AP-10 | Operating on uninitialized state | Semantically wrong silent computation | High |
 | AP-11 | `allowTransient` for persistent access | Future-tx ACL revert | Medium |
 | AP-12 | `hardhat vars set` in PowerShell (Windows) | Variables never stored; silent failure | High |
@@ -684,5 +703,90 @@ Then run `npm install` again (in Git Bash on Windows).
 
 ---
 
+## Sepolia Revert Debugging Runbook
+
+When a transaction passes locally (Hardhat mock chain) but reverts on Sepolia, walk this checklist top-to-bottom. Each step rules out one entire class of failure. Stop at the first step that matches; it is almost certainly the cause.
+
+### Step 1 — Did the contract inherit `ZamaEthereumConfig`?
+
+```bash
+rg "is .*ZamaEthereumConfig|is ZamaEthereumConfig" packages/hardhat/contracts/
+```
+
+The mock chain wires up coprocessor addresses for you in tests. Sepolia does not. **Without `ZamaEthereumConfig`, every FHE op silently no-ops and decryption returns 0 — the tx will not revert at this step but values will all be zero downstream.** This is AP-01.
+
+### Step 2 — Is every state-mutating FHE op followed by `FHE.allowThis`?
+
+```bash
+rg -nU "(_\w+)\s*=\s*FHE\.(add|sub|mul|select|div|fromExternal|asEuint|asEbool)" packages/hardhat/contracts/
+```
+
+For each match, inspect the next 3-5 lines for an `FHE.allowThis(...)` and `FHE.allow(..., recipient)` call covering the freshly mutated handle. If the next transaction reverts on `FHE.add` / `FHE.select` / etc with the prior handle, this is the cause. AP-02.
+
+### Step 3 — For cross-contract calls, does the calling contract grant access to the callee?
+
+If contract A passes a handle to contract B's function, A must have called `FHE.allow(handle, address(B))` (persistent) or `FHE.allowTransient(handle, address(B))` (single-tx). A failure here typically reverts inside B's first FHE op on the imported handle, with a generic "ACL: not authorized" error from the coprocessor verifier. AP-03 + AP-11.
+
+### Step 4 — Is the encrypted state actually initialized for this caller?
+
+```solidity
+require(FHE.isInitialized(_state[msg.sender]), "state not initialized");
+```
+
+`bytes32(0)` operates as an encrypted zero. If a function depends on a previously-computed value, gate it with `FHE.isInitialized`. Otherwise the contract proceeds with garbage and the bug is downstream. AP-10.
+
+### Step 5 — Are package versions consistent?
+
+```bash
+npm ls @fhevm/solidity @fhevm/hardhat-plugin @fhevm/mock-utils @zama-fhe/relayer-sdk
+```
+
+All four must be from the same compatible series (`^0.11`/`^0.4`/`^0.4`/`^0.4` for the current Sepolia + Mainnet release). Mixing `^0.11` Solidity with an older plugin causes silent decryption failures. AP-13.
+
+### Step 6 — Is `gatewayChainId` correct in the frontend?
+
+For Sepolia, `gatewayChainId` is **`10901`**. (Older docs/tutorials sometimes show `55815` — wrong.) When wrong, `createInstance` succeeds but `userDecrypt` and `publicDecrypt` time out or return errors that look like network problems.
+
+### Step 7 — Is `network` supplied to `createInstance`?
+
+```typescript
+const instance = await createInstance({ ...SepoliaConfig, network: window.ethereum }); // ← required
+```
+
+`createInstance(SepoliaConfig)` (no spread, no network) throws. The error message is generic — easy to misread as a wallet issue.
+
+### Step 8 — HCU limits
+
+If the revert message mentions "HCU" or the tx burns its gas budget without a clear revert reason on a function with many FHE ops, you've hit a limit. **Two limits exist**:
+
+- Global per-tx: 20,000,000 HCU (total complexity)
+- Sequential depth per-tx: 5,000,000 HCU (longest dependency chain)
+
+The depth limit is the more common culprit on `FHE.select` chains and `FHE.add` running totals. See AP-09 for refactoring strategies.
+
+### Step 9 — Order of `publicDecrypt` handles vs `abi.encode` order
+
+If `FHE.checkSignatures` reverts, the most common cause is that the off-chain `instance.publicDecrypt([h1, h2])` handle order does not match the on-chain `abi.encode(value1, value2)` argument order. The proof is bound to the order. Fix: pin the order in code on both sides.
+
+### Step 10 — Replay protection on `checkSignatures`
+
+If post-reveal logic (refunds, payouts) is firing more than once, the cause is a missing `_isFinalized` guard around `FHE.checkSignatures`. The function alone does not prevent replay — your contract must.
+
+### Decision Tree (one-liner)
+
+```
+revert on Sepolia
+  ↓
+AP-01? (config) → AP-02? (allowThis) → AP-03/AP-11? (cross-contract ACL)
+  ↓
+AP-10? (uninitialized) → AP-13? (versions) → frontend (gatewayChainId / network)
+  ↓
+AP-09? (HCU limits) → publicDecrypt order? → replay guard?
+```
+
+If you reach the bottom of this list and the tx still fails, capture the full revert reason with `await tx.wait().catch(e => console.error(e))` and grep the Zama community forum (https://community.zama.ai/c/fhevm/15) — a real edge case at this point.
+
+---
+
 *Maintained by the fhevm-agent-skill team.*  
-*Validated against Zama Protocol `@fhevm/solidity ^0.11`, `@fhevm/hardhat-plugin ^0.4`, Sepolia testnet — April 2026.*
+*Validated against Zama Protocol `@fhevm/solidity ^0.11`, `@fhevm/hardhat-plugin ^0.4`, `@zama-fhe/relayer-sdk ^0.4`, Sepolia + Mainnet — May 2026.*

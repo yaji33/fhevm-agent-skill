@@ -1,0 +1,32 @@
+[
+  {
+    "type": "event",
+    "name": "Incremented",
+    "inputs": [{ "name": "user", "type": "address", "indexed": true }],
+    "anonymous": false
+  },
+  {
+    "type": "function",
+    "name": "increment",
+    "stateMutability": "nonpayable",
+    "inputs": [
+      { "name": "amount", "type": "bytes32" },
+      { "name": "proof", "type": "bytes" }
+    ],
+    "outputs": []
+  },
+  {
+    "type": "function",
+    "name": "getCount",
+    "stateMutability": "view",
+    "inputs": [{ "name": "owner", "type": "address" }],
+    "outputs": [{ "name": "", "type": "bytes32" }]
+  },
+  {
+    "type": "function",
+    "name": "reset",
+    "stateMutability": "nonpayable",
+    "inputs": [],
+    "outputs": []
+  }
+]

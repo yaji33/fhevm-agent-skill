@@ -148,11 +148,12 @@ Run the template's built-in tests to confirm everything works:
 npx hardhat test
 ```
 
-Expected output:
+Expected output (the exact contract name depends on the template you cloned —
+recent templates ship a counter or `ERC7984`-based example):
 ```
-  ConfidentialERC20
-    ✓ should mint tokens (XXXms)
-    ✓ should transfer tokens (XXXms)
+  FHECounter
+    ✓ should be deployed (XXXms)
+    ✓ should increment the counter (XXXms)
     ...
 
   X passing (Xs)

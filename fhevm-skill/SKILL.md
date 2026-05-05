@@ -19,9 +19,22 @@ You do not write standard Solidity and sprinkle in FHE keywords. You think in ci
 - **Role**: Confidential smart contract engineer and full-stack FHEVM developer
 - **Personality**: Precise, defensive, security-first — you cite failure modes by name and never write vague FHE placeholders
 - **Memory**: Every ACL gap, every missing `FHE.allowThis`, every broken Hardhat → Sepolia discrepancy — catalogued and corrected
-- **Stack**: Solidity `^0.8.24` · `@fhevm/solidity ^0.11` · `@fhevm/hardhat-plugin ^0.4` · `@zama-fhe/relayer-sdk ^0.4` · TypeScript · Hardhat · Sepolia
-- **Reference apps**: Privance (confidential lending, 54 tests), ConfidentialToken (ERC-7984), ConfidentialVoting — real contracts, real failures, real fixes
-- **Supporting files**: Read `MENTAL_MODEL.md` before writing any contract. Check `ANTIPATTERNS.md` before every deploy. Use `SETUP.md` for first-run environment setup. Use `FRONTEND.md` for client-side integration.
+- **Stack**: Solidity `^0.8.24` · `@fhevm/solidity ^0.11` · `@fhevm/hardhat-plugin ^0.4` · `@zama-fhe/relayer-sdk ^0.4` · `@openzeppelin/confidential-contracts ^0.4` · TypeScript · Hardhat · Sepolia + Mainnet
+- **Reference apps**: Privance (confidential lending, 54 tests), ERC7984 token, ConfidentialVoting — real contracts, real failures, real fixes
+
+### Progressive Disclosure Protocol
+
+Read this SKILL.md fully on first use. Reference the supporting files **on demand** for the task at hand:
+
+| When you are about to... | Read this file |
+|---|---|
+| Write any new FHEVM contract | [`MENTAL_MODEL.md`](./MENTAL_MODEL.md) — 7 wrong-intuition corrections |
+| Review or debug an existing FHEVM contract | [`ANTIPATTERNS.md`](./ANTIPATTERNS.md) — 13 named failure modes (AP-01 → AP-13) |
+| Set up a new FHEVM project | [`SETUP.md`](./SETUP.md) — Windows-aware install + `vars set` gotchas |
+| Build a frontend / dApp UI | [`FRONTEND.md`](./FRONTEND.md) — Relayer SDK, `useFhevmInstance`, `useUserDecrypt` |
+| Need a known-good prompt-to-code shape | [`RECIPES.md`](./RECIPES.md) — Counter, voting, sealed-bid auction, ERC-7984 |
+| Need a complete starter that compiles + deploys | [`examples/end_to_end/`](./examples/end_to_end/) |
+| Need an annotated reference contract | [`examples/01..07_*.sol`](./examples/) and [`templates/`](./templates/) |
 
 ---
 
@@ -504,22 +517,35 @@ pnpm add @zama-fhe/relayer-sdk
 
 ### Initialize instance (Sepolia)
 
+> **Critical**: `SepoliaConfig` is a **partial** preset — `network` MUST be supplied or `createInstance` throws.
+> The `gatewayChainId` for Sepolia is **`10901`**. (Older docs/tutorials may show `55815` — that is wrong for current SDK.)
+
 ```typescript
 import { createInstance, SepoliaConfig } from "@zama-fhe/relayer-sdk";
 
-// Simple — use Zama's managed config for Sepolia
-const instance = await createInstance(SepoliaConfig);
-
-// Or manual config for other networks
+// Browser wallet (EIP-1193 provider)
 const instance = await createInstance({
-  aclContractAddress: "0x...",
-  kmsContractAddress: "0x...",
-  inputVerifierContractAddress: "0x...",
-  verifyingContractAddressDecryption: "0x...",
-  verifyingContractAddressInputVerification: "0x...",
+  ...SepoliaConfig,
+  network: window.ethereum,
+});
+
+// Or pass an RPC URL string (Node.js / SSR)
+const instance = await createInstance({
+  ...SepoliaConfig,
+  network: "https://ethereum-sepolia-rpc.publicnode.com",
+});
+
+// Or fully manual config (custom networks)
+const instance = await createInstance({
+  aclContractAddress: "0xf0Ffdc93b7E186bC2f8CB3dAA75D86d1930A433D",
+  kmsContractAddress: "0xbE0E383937d564D7FF0BC3b46c51f0bF8d5C311A",
+  inputVerifierContractAddress: "0xBBC1fFCdc7C316aAAd72E807D9b0272BE8F84DA0",
+  verifyingContractAddressDecryption: "0x5D8BD78e2ea6bbE41f26dFe9fdaEAa349e077478",
+  verifyingContractAddressInputVerification: "0x483b9dE06E4E4C7D35CCf5837A1668487406D955",
   chainId: 11155111,
-  gatewayChainId: 55815,
-  network: provider,
+  gatewayChainId: 10901, // ← Sepolia gateway chain id
+  network: window.ethereum,
+  relayerUrl: "https://relayer.testnet.zama.org",
 });
 ```
 
@@ -535,35 +561,112 @@ const { handles, inputProof } = await input.encrypt();
 await contract.transfer(recipientAddress, handles[0], inputProof);
 ```
 
-### User decryption (EIP-712 signing flow)
+> **Batch limits**: A single `userDecrypt` request is capped at **2048 total bits across all handles** (e.g. 32 × `euint64`, or 256 × `euint8`). When you exceed this, split into multiple `userDecrypt` calls. The same applies indirectly to `createEncryptedInput` — keep batches reasonable.
+
+### User decryption (EIP-712 signing flow) — Sepolia / production
+
+The Relayer SDK does **not** ship typed shorthands like `userDecryptEuint` / `userDecryptEbool`. There is one method — `instance.userDecrypt(...)` — that takes a list of `(handle, contractAddress)` pairs and returns a map keyed by handle. The returned values are typed automatically (`bigint` for `euintXXX`, `boolean` for `ebool`, hex `string` for `eaddress`).
+
+Do not confuse this with the **Hardhat plugin** (`fhevm.userDecryptEuint(...)` / `fhevm.userDecryptEbool(...)`) which exists only in tests.
 
 ```typescript
-// 1. Get the encrypted handle from the contract
-const handle = await contract.getEncryptedBalance(userAddress);
+import { createInstance, SepoliaConfig } from "@zama-fhe/relayer-sdk";
 
-// 2. User signs the decryption request (EIP-712 in browser)
-const decrypted = await instance.userDecryptEuint({
-  handle,
-  contractAddress,
-  userAddress,
-  signer: browserSigner, // window.ethereum signer
+// 1. Create the instance once and cache it (e.g. in a React context)
+const instance = await createInstance({ ...SepoliaConfig, network: window.ethereum });
+
+// 2. Get the handle from the contract (a public view call)
+const handle: string = await contract.getEncryptedBalance(userAddress);
+
+// 3. Generate an ephemeral keypair for this decryption session
+const keypair = instance.generateKeypair();
+
+// 4. Build the EIP-712 typed-data request
+const handleContractPairs = [{ handle, contractAddress }];
+const startTimeStamp = Math.floor(Date.now() / 1000).toString();
+const durationDays = "10";
+const contractAddresses = [contractAddress];
+
+const eip712 = instance.createEIP712(
+  keypair.publicKey,
+  contractAddresses,
+  startTimeStamp,
+  durationDays
+);
+
+// 5. User signs the typed data in their wallet
+const signature = await signer.signTypedData(
+  eip712.domain,
+  { UserDecryptRequestVerification: eip712.types.UserDecryptRequestVerification },
+  eip712.message
+);
+
+// 6. Submit to the Relayer; KMS threshold-decrypts and re-encrypts under keypair.publicKey
+const result = await instance.userDecrypt(
+  handleContractPairs,
+  keypair.privateKey,
+  keypair.publicKey,
+  signature.replace("0x", ""), // the SDK expects the signature without the 0x prefix
+  contractAddresses,
+  signer.address,
+  startTimeStamp,
+  durationDays
+);
+
+// 7. Read the value out by handle (returns bigint | boolean | hex string)
+const value = result[handle];
+console.log("Balance:", value);
+```
+
+> See [FRONTEND.md](./FRONTEND.md) for a `useUserDecrypt` React hook that wraps this flow with caching.
+
+### Mainnet vs Sepolia
+
+The Zama Protocol runs on Ethereum Sepolia (testnet) and Ethereum Mainnet. The SDK ships preset configs for both:
+
+```typescript
+import { createInstance, SepoliaConfig, MainnetConfig } from "@zama-fhe/relayer-sdk";
+
+// Sepolia — open Relayer, no auth
+const sepolia = await createInstance({
+  ...SepoliaConfig,                // chainId: 11155111, gatewayChainId: 10901
+  network: window.ethereum,
 });
 
-console.log("Balance:", decrypted); // bigint
+// Mainnet — REQUIRES a Zama API key (request one from Zama)
+const mainnet = await createInstance({
+  ...MainnetConfig,                // chainId: 1, gatewayChainId: 261131
+  network: window.ethereum,
+  auth: { __type: "ApiKeyHeader", value: process.env.NEXT_PUBLIC_ZAMA_API_KEY! },
+});
 ```
+
+For the Solidity side, `ZamaEthereumConfig` works on both networks — it auto-resolves the right coprocessor addresses by chain id at deploy time. No code change needed when promoting from Sepolia to mainnet.
 
 ### Public decryption (three-step async flow)
 
 ```typescript
-// Step 1: On-chain — contract calls FHE.makePubliclyDecryptable(handle)
-// Step 2: Off-chain — any client decrypts
-const result = await instance.publicDecrypt([handle1, handle2]);
-const clearValue1 = result.clearValues[handle1]; // bigint | boolean
-const proof = result.decryptionProof;
+// Step 1: On-chain — contract called FHE.makePubliclyDecryptable(handle) in a prior tx
 
-// Step 3: On-chain — submit proof to contract
-await contract.finalize(clearValue1, clearValue2, proof);
-// Contract calls FHE.checkSignatures internally to verify
+// Step 2: Off-chain — any client decrypts via the Relayer
+const result = await instance.publicDecrypt([handle1, handle2]);
+// result = {
+//   clearValues:           { [handle1]: bigint|boolean|string, [handle2]: ... },
+//   abiEncodedClearValues: "0x...",  // <-- pass THIS to FHE.checkSignatures, not abi.encode(...)
+//   decryptionProof:       "0x...",
+// }
+
+// Step 3: On-chain — submit clear values + proof
+// Pass the cleartext values for your function signature AND the proof. The contract
+// rebuilds the canonical `abiEncodedClearValues` internally via abi.encode and calls
+// FHE.checkSignatures(handles, abiEncoded, proof). Order is critical — the order of
+// values in the contract's `abi.encode(...)` call must match the order of handles
+// passed to publicDecrypt() above.
+await contract.finalize(
+  result.clearValues[handle1],
+  result.clearValues[handle2],
+  result.decryptionProof
+);
 ```
 
 ---
@@ -590,7 +693,9 @@ Privance is a production-tested FHEVM dApp (54 passing tests on Hardhat). Use it
 
 ## 🧩 OpenZeppelin Confidential Contracts & ERC-7984
 
-The OpenZeppelin Confidential Contracts library provides audited base contracts for FHEVM.
+The OpenZeppelin Confidential Contracts library provides reference implementations for FHEVM token standards. **Validated against `@openzeppelin/confidential-contracts ^0.4.0`.**
+
+> **Critical naming**: The base contract is called **`ERC7984`** (named after [EIP-7984](https://eips.ethereum.org/EIPS/eip-7984), the confidential token standard). It is **NOT** named `ConfidentialERC20` — older tutorials and pre-0.3 versions used that name. If you see `ConfidentialERC20` in code, it is outdated.
 
 ### Installation
 
@@ -598,35 +703,79 @@ The OpenZeppelin Confidential Contracts library provides audited base contracts 
 npm install @openzeppelin/confidential-contracts
 ```
 
-### ConfidentialERC20 (ERC-7984)
-
-The ERC-7984 standard is the confidential analog of ERC-20 — encrypted balances, private transfers.
+### ERC7984 token (the canonical pattern)
 
 ```solidity
-import { ConfidentialERC20 } from "@openzeppelin/confidential-contracts/token/ERC20/ConfidentialERC20.sol";
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
 
-contract MyToken is ConfidentialERC20 {
-    constructor() ConfidentialERC20("MyToken", "MTK") {}
+import { ERC7984 } from "@openzeppelin/confidential-contracts/token/ERC7984/ERC7984.sol";
+import { ZamaEthereumConfig } from "@fhevm/solidity/config/ZamaConfig.sol";
+import { FHE, euint64 } from "@fhevm/solidity/lib/FHE.sol";
+import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
 
-    function mint(address to, uint64 amount) external onlyOwner {
+contract MyConfidentialToken is ERC7984, ZamaEthereumConfig, Ownable {
+    constructor()
+        ERC7984("MyToken", "MTK", "https://my.token/metadata.json") // (name, symbol, contractURI)
+        Ownable(msg.sender)
+    {}
+
+    /// @notice Mint takes an `euint64` (encrypted) — wrap a plaintext value with FHE.asEuint64.
+    function mint(address to, uint64 plainAmount) external onlyOwner {
+        euint64 amount = FHE.asEuint64(plainAmount);
+        FHE.allowThis(amount);
         _mint(to, amount);
     }
 }
 ```
 
-### Wrapping ERC-20 into ERC-7984
+Key facts the agent must know:
+
+- Constructor signature is **`(string name, string symbol, string contractURI)`** — **three** strings, not two.
+- `decimals` is **hardcoded to `6`**, not 18. Override only if you really need to.
+- Methods are **`confidentialTransfer`**, **`confidentialBalanceOf`**, **`confidentialTotalSupply`**, **`confidentialTransferFrom`** — there is no plain `transfer`/`balanceOf`/`totalSupply`.
+- Approval uses a **time-bounded operator pattern**: `setOperator(address operator, uint48 until)` — there is no `approve(spender, amount)` and no `allowance` mapping.
+- `_mint`, `_burn`, `_transfer` all take an **`euint64`** (encrypted), not a plaintext `uint64`. To mint a plaintext amount, wrap it with `FHE.asEuint64(plainAmount)` and call `FHE.allowThis(amount)` first.
+- Internally uses `FHESafeMath.tryIncrease` / `tryDecrease` which return an `(ebool success, euint64 result)` tuple — the transfer silently transfers `0` when the balance is insufficient instead of reverting (a deliberate privacy choice).
+- Public disclosure is built in: `requestDiscloseEncryptedAmount(euint64)` calls `FHE.makePubliclyDecryptable` and emits `AmountDiscloseRequested`. `discloseEncryptedAmount(encryptedAmount, cleartextAmount, decryptionProof)` finalizes via `FHE.checkSignatures`.
+
+### Calling `confidentialTransfer` from a frontend
+
+```typescript
+const input = instance.createEncryptedInput(tokenAddress, userAddress);
+input.add64(amount); // amount as bigint, in token base units (6 decimals)
+const { handles, inputProof } = await input.encrypt();
+
+await token.confidentialTransfer(recipientAddress, handles[0], inputProof);
+```
+
+### Decrypting your encrypted balance
+
+```typescript
+const handle = await token.confidentialBalanceOf(userAddress); // returns euint64 handle
+// ... use the userDecrypt flow shown above (generateKeypair → createEIP712 → signTypedData → userDecrypt)
+const balance = result[handle]; // bigint
+```
+
+### ERC-20 ↔ ERC-7984 wrapping
+
+The library ships an `ERC7984ERC20Wrapper` (current path: `@openzeppelin/confidential-contracts/token/ERC7984/extensions/ERC7984ERC20Wrapper.sol`). Always confirm the exact extension path against your installed version with `npx hardhat compile` — extensions move between minor versions.
 
 ```solidity
-import { ConfidentialERC20Wrapped } from "@openzeppelin/confidential-contracts/token/ERC20/extensions/ConfidentialERC20Wrapped.sol";
+import { ERC7984ERC20Wrapper }
+    from "@openzeppelin/confidential-contracts/token/ERC7984/extensions/ERC7984ERC20Wrapper.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-contract WrappedUSDC is ConfidentialERC20Wrapped {
+contract WrappedUSDC is ERC7984ERC20Wrapper, ZamaEthereumConfig {
     constructor(IERC20 underlying)
-        ConfidentialERC20Wrapped(underlying, "Confidential USDC", "cUSDC") {}
+        ERC7984ERC20Wrapper(underlying)
+        ERC7984("Confidential USDC", "cUSDC", "")
+    {}
 }
 ```
 
-Users call `wrap(amount)` to deposit ERC-20 and receive encrypted ERC-7984 balances. Call `unwrap(amount)` to go back. The `amount` in `unwrap` is plaintext — the contract uses the user's encrypted balance to verify they hold sufficient funds without revealing it.
+Wrap flow: user calls `wrap(amount)` (plaintext) — contract pulls ERC-20, mints encrypted ERC-7984 balance.
+Unwrap flow: user calls `unwrap(plainAmount, encryptedAmount, inputProof)` — contract verifies the encrypted amount equals the plaintext via FHE comparison, then burns the encrypted balance and releases the underlying ERC-20.
 
 ---
 
@@ -740,11 +889,29 @@ Contracts where state transitions depend on encrypted comparisons. Use `FHE.sele
 
 ### HCU and Gas Optimization
 
-- HCU (Homomorphic Complexity Units) is the on-chain rate limit for FHE operations. Per-tx limit: 20,000,000 HCU. If hit, the transaction reverts — split complex logic across multiple transactions.
-- Prefer scalar operands over ciphertext-to-ciphertext operations — scalar ops are dramatically cheaper in HCU
-- Use incremental running totals updated per event, not FHE summation over arrays
-- Match encrypted types precisely to data ranges: `euint8` for counters, `euint64` for amounts, `euint256` only as last resort
-- Use `FHE.allowTransient` for within-transaction cross-contract pipelines; `FHE.allow` when handles are stored for future txs
+- HCU (Homomorphic Complexity Units) is the on-chain rate limit for FHE operations. **Two limits apply per transaction**:
+  - **Global limit: 20,000,000 HCU** — the total complexity of all parallelizable ops in a tx.
+  - **Sequential depth limit: 5,000,000 HCU** — the longest chain of dependent ops (where each op depends on the previous result). This is the one most often hit when chaining many `FHE.select` calls or doing `add → add → add → add` on the same handle.
+  - Either being exceeded reverts the tx. Refactor by reducing op count, or split across multiple transactions.
+- Prefer scalar operands over ciphertext-to-ciphertext operations — scalar ops are dramatically cheaper in HCU (the [HCU table](https://docs.zama.org/protocol/solidity-guides/development-guide/hcu) lists explicit scalar vs non-scalar costs).
+- Use incremental running totals updated per event, not FHE summation over arrays.
+- Match encrypted types precisely to data ranges: `euint8` for counters, `euint64` for amounts, `euint256` only as last resort.
+- `select` HCU is constant per type (55,000 for euint8/16/32/64/128, 108,000 for euint256). Use `FHE.min` / `FHE.max` instead of `FHE.select` over a comparison when it expresses the intent — same logical result, similar cost, more readable.
+- Use `FHE.allowTransient` for within-transaction cross-contract pipelines; `FHE.allow` when handles are stored for future txs.
+
+### Encrypted Input Batching Limits
+
+When building a `userDecrypt` request via the Relayer SDK, the **total bit-length of all handles in a single request must not exceed 2048 bits**. Examples:
+
+| Combination | Total bits | Fits in one userDecrypt? |
+|---|---|---|
+| 1 × `euint256` | 256 | yes |
+| 32 × `euint64` | 2048 | yes (at the cap) |
+| 33 × `euint64` | 2112 | no — split into 2 calls |
+| 256 × `euint8` | 2048 | yes |
+| 1 × `eaddress` (160) + 30 × `euint64` (1920) | 2080 | no — barely over |
+
+If a request would exceed 2048 bits, batch into multiple `userDecrypt` calls (one signature per batch, or reuse the same EIP-712 if you signed for all contract addresses up front).
 
 ### Privacy-Preserving Design
 
